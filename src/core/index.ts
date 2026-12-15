@@ -1,0 +1,18 @@
+export { compile, compileToWasm, compileToWat } from './compiler.ts';
+export type { CompileResult, CompileTimings } from './compiler.ts';
+export { lex } from './lexer.ts';
+export { parse } from './parser.ts';
+export { check } from './checker.ts';
+export { generate } from './codegen.ts';
+export { disassemble, listSections } from './disassembler.ts';
+export type { SectionInfo } from './disassembler.ts';
+export { runModule, createHost, describeTrap, formatFloat, KiwiRuntimeError } from './runtime.ts';
+export type { RunOptions, RunResult } from './runtime.ts';
+export { formatDiagnostic, CompileError } from './diagnostics.ts';
+export type { Diagnostic, Span, Phase } from './diagnostics.ts';
+export type { Token, TokenKind } from './tokens.ts';
+export { KEYWORDS } from './tokens.ts';
+export type * from './ast.ts';
+export type { Type, ValueType } from './types.ts';
+export { EXAMPLES } from './examples.ts';
+export type { Example } from './examples.ts';

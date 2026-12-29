@@ -104,6 +104,7 @@ export function lex(source: string): LexResult {
         continue;
       }
       if (isFloat) {
+        if (!Number.isFinite(value)) error(`float literal \`${text}\` is out of range`, span);
         tokens.push({ kind: 'float', text, value, span });
       } else {
         if (value > 2147483648) {
@@ -154,9 +155,10 @@ export function lex(source: string): LexResult {
       continue;
     }
 
-    pos++;
+    const found = String.fromCodePoint(source.codePointAt(pos)!);
+    pos += found.length;
     const hint = c === '"' ? 'Kiwi has no string type; use putc with character literals' : undefined;
-    error(`unexpected character \`${c}\``, spanAt(start, startLine, startCol), hint);
+    error(`unexpected character \`${found}\``, spanAt(start, startLine, startCol), hint);
   }
 
   tokens.push({ kind: 'eof', text: '', span: { start: pos, end: pos, line, column: pos - lineStart + 1 } });

@@ -71,10 +71,12 @@ export type AssignOp = '=' | '+=' | '-=' | '*=' | '/=' | '%=';
 
 export interface AssignStmt {
   kind: 'Assign';
-  target: Identifier;
+  target: Identifier | IndexExpr;
   op: AssignOp;
   value: Expr;
   span: Span;
+  /** Hidden local holding the element address of a compound assignment. */
+  address?: LocalSymbol;
 }
 
 export interface ExprStmt {
@@ -104,6 +106,8 @@ export interface WhileStmt {
   condition: Expr;
   body: Block;
   span: Span;
+  /** `while true` with no `break`: set by the checker, control never gets past it. */
+  infinite?: boolean;
 }
 
 export interface ForStmt {
@@ -120,7 +124,7 @@ export interface ForStmt {
   endSymbol?: LocalSymbol;
 }
 
-export type Expr = IntLiteral | FloatLiteral | BoolLiteral | Identifier | UnaryExpr | BinaryExpr | CallExpr | CastExpr | IfExpr;
+export type Expr = IntLiteral | FloatLiteral | BoolLiteral | Identifier | UnaryExpr | BinaryExpr | CallExpr | CastExpr | IfExpr | ArrayExpr | RepeatExpr | IndexExpr;
 
 interface ExprBase {
   span: Span;
@@ -187,6 +191,27 @@ export interface IfExpr extends ExprBase {
   then: Block;
   /** `else if` chains are desugared into a block whose tail is another `IfExpr`. */
   else: Block | null;
+}
+
+export interface ArrayExpr extends ExprBase {
+  kind: 'Array';
+  elements: Expr[];
+  /** Hidden locals used while the array is being filled. */
+  temps?: { pointer: LocalSymbol };
+}
+
+/** `[value; length]` */
+export interface RepeatExpr extends ExprBase {
+  kind: 'Repeat';
+  value: Expr;
+  length: Expr;
+  temps?: { pointer: LocalSymbol; value: LocalSymbol; length: LocalSymbol; index: LocalSymbol };
+}
+
+export interface IndexExpr extends ExprBase {
+  kind: 'Index';
+  array: Expr;
+  index: Expr;
 }
 
 export type Node = Program | FnDecl | Block | Stmt | Expr;

@@ -64,6 +64,8 @@ export function disassemble(bytes: Uint8Array): string {
   const imports: { module: string; name: string; type: number }[] = [];
   const functionTypes: number[] = [];
   const exports = new Map<number, string[]>();
+  const memories: string[] = [];
+  const globals: string[] = [];
   const bodies: { locals: string[]; code: Uint8Array }[] = [];
   const functionNames = new Map<number, string>();
   const localNames = new Map<number, Map<number, string>>();
@@ -91,6 +93,24 @@ export function disassemble(bytes: Uint8Array): string {
         break;
       case SectionId.Function:
         for (let n = r.u32(); n > 0; n--) functionTypes.push(r.u32());
+        break;
+      case SectionId.Memory:
+        for (let n = r.u32(); n > 0; n--) {
+          const hasMax = r.byte() === 1;
+          const min = r.u32();
+          memories.push(hasMax ? `${min} ${r.u32()}` : `${min}`);
+        }
+        break;
+      case SectionId.Global:
+        for (let n = r.u32(); n > 0; n--) {
+          const type = valtype(r.byte());
+          const mutable = r.byte() === 1;
+          // Only constant i32 initializers are ever emitted.
+          if (r.byte() !== 0x41) throw new Error('unsupported global initializer');
+          const value = r.i32();
+          r.byte();
+          globals.push(`${mutable ? `(mut ${type})` : type} (${type}.const ${value})`);
+        }
         break;
       case SectionId.Export:
         for (let n = r.u32(); n > 0; n--) {
@@ -128,6 +148,9 @@ export function disassemble(bytes: Uint8Array): string {
   imports.forEach((imp, i) => {
     lines.push(`  (import "${imp.module}" "${imp.name}" (func ${fnName(i)} (type ${imp.type})${signature(types[imp.type]!)}))`);
   });
+
+  memories.forEach((m, i) => lines.push(`  (memory (;${i};) ${m})`));
+  globals.forEach((g, i) => lines.push(`  (global (;${i};) ${g})`));
 
   bodies.forEach((body, i) => {
     const idx = imports.length + i;
@@ -216,6 +239,19 @@ function instructions(code: Uint8Array, fnName: (i: number) => string, localName
       case 'local':
         text += ` ${localName(r.u32())}`;
         break;
+      case 'global':
+        text += ` ${r.u32()}`;
+        break;
+      case 'memory':
+        r.byte();
+        break;
+      case 'memarg': {
+        // The alignment is always the natural one, which the text format leaves implicit.
+        r.u32();
+        const offset = r.u32();
+        if (offset) text += ` offset=${offset}`;
+        break;
+      }
       case 'i32':
         text += ` ${r.i32()}`;
         break;
@@ -234,5 +270,6 @@ function instructions(code: Uint8Array, fnName: (i: number) => string, localName
 function formatF64(v: number): string {
   if (Number.isNaN(v)) return 'nan';
   if (!Number.isFinite(v)) return v > 0 ? 'inf' : '-inf';
+  if (Object.is(v, -0)) return '-0.0';
   return Number.isInteger(v) && Math.abs(v) < 1e21 ? v.toFixed(1) : String(v);
 }

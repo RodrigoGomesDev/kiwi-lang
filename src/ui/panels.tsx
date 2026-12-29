@@ -43,7 +43,7 @@ const TOKEN_COLORS: Record<Token['kind'], string> = {
 
 // ------------------------------------------------------------------ AST
 
-const HIDDEN_KEYS = new Set(['kind', 'span', 'nameSpan', 'calleeSpan', 'opSpan', 'variableSpan', 'symbol', 'endSymbol', 'locals', 'type']);
+const HIDDEN_KEYS = new Set(['kind', 'span', 'nameSpan', 'calleeSpan', 'opSpan', 'variableSpan', 'symbol', 'endSymbol', 'locals', 'type', 'address', 'temps', 'infinite']);
 
 const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && 'kind' in v;
 

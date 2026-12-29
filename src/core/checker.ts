@@ -1,7 +1,7 @@
-import type { Block, CallExpr, Expr, FnDecl, IfExpr, LocalSymbol, Program, Stmt } from './ast.ts';
+import type { ArrayExpr, AssignStmt, Block, CallExpr, Expr, FnDecl, IfExpr, IndexExpr, LocalSymbol, Program, RepeatExpr, Stmt } from './ast.ts';
 import { BUILTIN_FUNCTIONS, HOST_IMPORTS, type HostImportName } from './builtins.ts';
 import { closestName, type Diagnostic, type Span } from './diagnostics.ts';
-import { isValueType, type Type, type ValueType } from './types.ts';
+import { elementType, isArrayType, isScalarType, isValueType, type ScalarType, type Type, type ValueType } from './types.ts';
 
 export interface FunctionSignature {
   params: ValueType[];
@@ -13,6 +13,8 @@ export interface CheckResult {
   /** Host functions the program actually calls, in a stable order. */
   imports: HostImportName[];
   signatures: Map<string, FunctionSignature>;
+  /** Whether the module needs linear memory. */
+  usesArrays: boolean;
 }
 
 const builtinSet: ReadonlySet<string> = new Set(BUILTIN_FUNCTIONS);
@@ -32,16 +34,18 @@ class Checker {
   private readonly diagnostics: Diagnostic[] = [];
   private readonly signatures = new Map<string, FunctionSignature>();
   private readonly usedImports = new Set<HostImportName>();
+  private usesArrays = false;
   private scopes: Map<string, LocalSymbol>[] = [];
   private locals: LocalSymbol[] = [];
   private current: FunctionSignature = { params: [], returns: 'void' };
-  private loopDepth = 0;
+  /** One entry per enclosing loop; records whether a `break` targets it. */
+  private loops: { broken: boolean }[] = [];
 
   run(program: Program): CheckResult {
     this.collectSignatures(program);
     for (const fn of program.functions) this.checkFunction(fn);
     const imports = (Object.keys(HOST_IMPORTS) as HostImportName[]).filter((n) => this.usedImports.has(n));
-    return { diagnostics: this.diagnostics, imports, signatures: this.signatures };
+    return { diagnostics: this.diagnostics, imports, signatures: this.signatures, usesArrays: this.usesArrays };
   }
 
   private error(message: string, span: Span, hint?: string): void {
@@ -81,7 +85,7 @@ class Checker {
     this.current = signature;
     this.locals = [];
     this.scopes = [new Map()];
-    this.loopDepth = 0;
+    this.loops = [];
 
     for (const param of fn.params) {
       if (this.scopes[0]!.has(param.name)) {
@@ -180,26 +184,8 @@ class Checker {
         stmt.symbol = this.declare(stmt.name, type ?? 'int', stmt.mutable);
         return initType === 'never';
       }
-      case 'Assign': {
-        const valueType = this.checkValue(stmt.value);
-        const symbol = this.lookup(stmt.target.name);
-        if (!symbol) {
-          this.unknownVariable(stmt.target.name, stmt.target.span);
-          return false;
-        }
-        stmt.target.symbol = symbol;
-        stmt.target.type = symbol.type;
-        if (!symbol.mutable) {
-          this.error(`cannot assign to \`${symbol.name}\`, it is immutable`, stmt.target.span, `declare it with \`var ${symbol.name}\` to allow reassignment`);
-        }
-        if (stmt.op === '=') {
-          this.expectType(stmt.value, valueType, symbol.type);
-        } else {
-          const op = stmt.op.slice(0, 1);
-          this.arithmeticResult(op, symbol.type, valueType, stmt.span);
-        }
-        return valueType === 'never';
-      }
+      case 'Assign':
+        return this.checkAssign(stmt);
       case 'ExprStmt':
         return this.checkExpr(stmt.expr, false) === 'never';
       case 'Return': {
@@ -218,17 +204,17 @@ class Checker {
       }
       case 'Break':
       case 'Continue':
-        if (this.loopDepth === 0) {
+        if (this.loops.length === 0) {
           this.error(`\`${stmt.kind.toLowerCase()}\` outside of a loop`, stmt.span);
           return false;
         }
+        if (stmt.kind === 'Break') this.loops.at(-1)!.broken = true;
         return true;
       case 'While': {
         this.expectCondition(stmt.condition, 'while');
-        this.loopDepth++;
-        this.checkBlock(stmt.body, false);
-        this.loopDepth--;
-        return false;
+        const loop = this.checkLoopBody(stmt.body);
+        stmt.infinite = stmt.condition.kind === 'Bool' && stmt.condition.value && !loop.broken;
+        return stmt.infinite;
       }
       case 'For': {
         for (const bound of [stmt.start, stmt.end]) {
@@ -238,13 +224,47 @@ class Checker {
         stmt.endSymbol = this.hidden(`${stmt.variable}.end`, 'int');
         this.scopes.push(new Map());
         stmt.symbol = this.declare(stmt.variable, 'int', false);
-        this.loopDepth++;
-        this.checkBlock(stmt.body, false);
-        this.loopDepth--;
+        this.checkLoopBody(stmt.body);
         this.scopes.pop();
         return false;
       }
     }
+  }
+
+  private checkAssign(stmt: AssignStmt): boolean {
+    const { target } = stmt;
+    let targetType: Type;
+    let diverges = false;
+    if (target.kind === 'Index') {
+      targetType = this.checkExpr(target, true);
+      diverges = target.array.type === 'never' || target.index.type === 'never';
+      if (stmt.op !== '=') stmt.address = this.hidden('element', 'int');
+    }
+    const valueType = this.checkValue(stmt.value);
+    if (target.kind === 'Ident') {
+      const symbol = this.lookup(target.name);
+      if (!symbol) {
+        this.unknownVariable(target.name, target.span);
+        return false;
+      }
+      target.symbol = symbol;
+      target.type = symbol.type;
+      targetType = symbol.type;
+      if (!symbol.mutable) {
+        this.error(`cannot assign to \`${symbol.name}\`, it is immutable`, target.span, `declare it with \`var ${symbol.name}\` to allow reassignment`);
+      }
+    }
+    if (stmt.op !== '=') this.arithmeticResult(stmt.op.slice(0, 1), targetType!, valueType, stmt.span);
+    else if (isValueType(targetType!)) this.expectType(stmt.value, valueType, targetType);
+    return diverges || valueType === 'never';
+  }
+
+  private checkLoopBody(body: Block): { broken: boolean } {
+    const loop = { broken: false };
+    this.loops.push(loop);
+    this.checkBlock(body, false);
+    this.loops.pop();
+    return loop;
   }
 
   // ---------------------------------------------------------------- expressions
@@ -325,8 +345,8 @@ class Checker {
           this.error(`cannot compare ${fmt(left)} with ${fmt(right)}`, expr.opSpan, conversionHint(right, left));
           return 'bool';
         }
-        if (ORDERING.has(expr.op) && left === 'bool') {
-          this.error(`\`${expr.op}\` is not defined for \`bool\``, expr.opSpan);
+        if (isArrayType(left) || (ORDERING.has(expr.op) && left === 'bool')) {
+          this.error(`\`${expr.op}\` is not defined for ${fmt(left)}`, expr.opSpan);
         }
         return 'bool';
       }
@@ -334,13 +354,19 @@ class Checker {
         return this.checkCall(expr);
       case 'Cast': {
         const arg = this.checkValue(expr.arg);
-        if (arg === 'bool') {
-          this.error(`cannot convert \`bool\` to ${fmt(expr.to)}`, expr.span, 'use `if b { 1 } else { 0 }`');
+        if (arg === 'bool' || isArrayType(arg)) {
+          this.error(`cannot convert ${fmt(arg)} to ${fmt(expr.to)}`, expr.span, arg === 'bool' ? 'use `if b { 1 } else { 0 }`' : undefined);
         }
         return expr.to;
       }
       case 'If':
         return this.checkIf(expr, needsValue);
+      case 'Array':
+        return this.checkArray(expr);
+      case 'Repeat':
+        return this.checkRepeat(expr);
+      case 'Index':
+        return this.checkIndex(expr);
     }
   }
 
@@ -352,8 +378,8 @@ class Checker {
       this.error(`mismatched types: \`${op}\` between ${fmt(left)} and ${fmt(right)}`, span, 'Kiwi never converts implicitly; use `float(x)` or `int(x)`');
       return 'error';
     }
-    if (left === 'bool') {
-      this.error(`\`${op}\` is not defined for \`bool\``, span);
+    if (left === 'bool' || isArrayType(left)) {
+      this.error(`\`${op}\` is not defined for ${fmt(left)}`, span);
       return 'error';
     }
     if (op === '%' && left === 'float') {
@@ -377,10 +403,12 @@ class Checker {
       case 'print': {
         if (!arity(1)) return 'void';
         const t = argTypes[0]!;
-        if (isValueType(t)) {
+        if (isScalarType(t)) {
           const target: HostImportName = `print_${t}`;
           call.target = target;
           this.usedImports.add(target);
+        } else if (isArrayType(t)) {
+          this.error(`cannot print a value of type ${fmt(t)}`, call.args[0]!.span, 'print the elements in a loop');
         }
         return 'void';
       }
@@ -392,6 +420,14 @@ class Checker {
       case 'sqrt':
         if (arity(1)) this.expectType(call.args[0]!, argTypes[0]!, 'float');
         return 'float';
+      case 'len': {
+        this.usesArrays = true;
+        const t = argTypes[0];
+        if (arity(1) && !isArrayType(t) && t !== 'error' && t !== 'never') {
+          this.error(`\`len\` expects an array, found ${fmt(t!)}`, call.args[0]!.span);
+        }
+        return 'int';
+      }
     }
 
     const signature = this.signatures.get(call.callee);
@@ -404,6 +440,67 @@ class Checker {
       signature.params.forEach((expected, i) => this.expectType(call.args[i]!, argTypes[i]!, expected));
     }
     return signature.returns;
+  }
+
+  private useAllocator(): void {
+    this.usesArrays = true;
+    this.usedImports.add('length_error');
+    this.usedImports.add('memory_error');
+  }
+
+  private elementOf(expr: Expr): ScalarType | 'never' | 'error' {
+    const type = this.checkValue(expr);
+    if (isArrayType(type)) {
+      this.error('arrays cannot be nested', expr.span);
+      return 'error';
+    }
+    return type as ScalarType | 'never' | 'error';
+  }
+
+  private checkArray(expr: ArrayExpr): Type {
+    this.useAllocator();
+    if (expr.elements.length === 0) {
+      this.error('an empty array literal has no element type', expr.span, 'write `[0; 0]`, `[0.0; 0]` or `[false; 0]`');
+      return 'error';
+    }
+    let element: ScalarType | undefined;
+    let failed = false;
+    for (const item of expr.elements) {
+      const type = this.elementOf(item);
+      if (type === 'error') failed = true;
+      else if (element) this.expectType(item, type, element);
+      else if (type !== 'never') element = type;
+    }
+    expr.temps = { pointer: this.hidden('array', 'int') };
+    if (failed) return 'error';
+    return element ? `[${element}]` : 'never';
+  }
+
+  private checkRepeat(expr: RepeatExpr): Type {
+    this.useAllocator();
+    const element = this.elementOf(expr.value);
+    const length = this.checkValue(expr.length);
+    if (!fits(length, 'int')) this.expectType(expr.length, length, 'int');
+    if (element === 'error' || element === 'never') return element;
+    expr.temps = {
+      pointer: this.hidden('array', 'int'),
+      value: this.hidden('array.value', element),
+      length: this.hidden('array.length', 'int'),
+      index: this.hidden('array.index', 'int'),
+    };
+    return `[${element}]`;
+  }
+
+  private checkIndex(expr: IndexExpr): Type {
+    this.usesArrays = true;
+    this.usedImports.add('index_error');
+    const array = this.checkValue(expr.array);
+    const index = this.checkValue(expr.index);
+    if (!fits(index, 'int')) this.expectType(expr.index, index, 'int');
+    if (isArrayType(array)) return elementType(array);
+    if (array === 'never' || array === 'error') return array;
+    this.error(`cannot index a value of type ${fmt(array)}`, expr.array.span);
+    return 'error';
   }
 
   private checkIf(expr: IfExpr, needsValue: boolean): Type {

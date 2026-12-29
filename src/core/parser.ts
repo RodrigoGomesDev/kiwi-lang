@@ -12,7 +12,7 @@ import type {
 } from './ast.ts';
 import { spanFrom, type Diagnostic, type Span } from './diagnostics.ts';
 import type { Token } from './tokens.ts';
-import type { ValueType } from './types.ts';
+import type { ScalarType } from './types.ts';
 
 export interface ParseResult {
   program: Program;
@@ -41,6 +41,11 @@ const STATEMENT_KEYWORDS: ReadonlySet<string> = new Set(['let', 'var', 'return',
 const TYPE_NAMES: ReadonlySet<string> = new Set(['int', 'float', 'bool']);
 
 class ParseError extends Error {}
+/** Aborts the whole parse: there is nothing sensible to recover to. */
+class NestingError extends Error {}
+
+/** Every later phase walks the tree recursively, so its height has to be bounded. */
+const MAX_NESTING = 1000;
 
 export function parse(tokens: Token[]): ParseResult {
   return new Parser(tokens).parseProgram();
@@ -48,6 +53,7 @@ export function parse(tokens: Token[]): ParseResult {
 
 class Parser {
   private pos = 0;
+  private depth = 0;
   private readonly diagnostics: Diagnostic[] = [];
 
   constructor(private readonly tokens: Token[]) {}
@@ -55,21 +61,28 @@ class Parser {
   parseProgram(): ParseResult {
     const functions: FnDecl[] = [];
     const start = this.peek().span;
-    while (!this.atEnd()) {
-      try {
-        if (!this.check('keyword', 'fn')) {
-          const tok = this.peek();
-          throw this.fail(`expected \`fn\` at top level, found ${describe(tok)}`, tok.span, 'all code lives inside functions; execution starts at `fn main()`');
-        }
-        functions.push(this.parseFunction());
-      } catch (e) {
-        if (!(e instanceof ParseError)) throw e;
-        this.advance();
-        while (!this.atEnd() && !this.check('keyword', 'fn')) this.advance();
-      }
+    try {
+      while (!this.atEnd()) this.parseItem(functions);
+    } catch (e) {
+      if (!(e instanceof NestingError)) throw e;
     }
     const program: Program = { kind: 'Program', functions, span: spanFrom(start, this.peek().span) };
     return { program, diagnostics: this.diagnostics };
+  }
+
+  private parseItem(functions: FnDecl[]): void {
+    try {
+      if (!this.check('keyword', 'fn')) {
+        const tok = this.peek();
+        throw this.fail(`expected \`fn\` at top level, found ${describe(tok)}`, tok.span, 'all code lives inside functions; execution starts at `fn main()`');
+      }
+      functions.push(this.parseFunction());
+    } catch (e) {
+      if (!(e instanceof ParseError)) throw e;
+      this.depth = 0;
+      this.advance();
+      while (!this.atEnd() && !this.check('keyword', 'fn')) this.advance();
+    }
   }
 
   // ---------------------------------------------------------------- items
@@ -97,19 +110,37 @@ class Parser {
 
   private parseType(): TypeAnnotation {
     const tok = this.peek();
+    if (this.match('punct', '[')) {
+      const element = this.parseScalarType();
+      const close = this.expect('punct', ']');
+      return { name: `[${element.name}]`, span: spanFrom(tok.span, close.span) };
+    }
+    return this.parseScalarType();
+  }
+
+  private parseScalarType(): { name: ScalarType; span: Span } {
+    const tok = this.peek();
     if (tok.kind === 'keyword' && TYPE_NAMES.has(tok.text)) {
       this.advance();
-      return { name: tok.text as ValueType, span: tok.span };
+      return { name: tok.text as ScalarType, span: tok.span };
     }
-    throw this.fail(`expected a type (\`int\`, \`float\` or \`bool\`), found ${describe(tok)}`, tok.span);
+    throw this.fail(`expected a type (\`int\`, \`float\`, \`bool\` or an array such as \`[int]\`), found ${describe(tok)}`, tok.span);
   }
 
   // ---------------------------------------------------------------- blocks & statements
 
   private parseBlock(): Block {
+    this.enter();
+    const block = this.parseBraces();
+    this.depth--;
+    return block;
+  }
+
+  private parseBraces(): Block {
     const open = this.expect('punct', '{');
     const stmts: Stmt[] = [];
     let tail: Expr | null = null;
+    const depth = this.depth;
 
     while (!this.check('punct', '}') && !this.atEnd()) {
       try {
@@ -123,6 +154,7 @@ class Parser {
         else stmts.push(result.stmt);
       } catch (e) {
         if (!(e instanceof ParseError)) throw e;
+        this.depth = depth;
         this.synchronize();
       }
     }
@@ -165,22 +197,25 @@ class Parser {
       }
     }
 
-    const next = this.peek(1);
-    if (tok.kind === 'ident' && next.kind === 'punct' && ASSIGN_OPS.has(next.text)) {
-      this.advance();
+    let expr: Expr;
+    if (tok.kind === 'keyword' && tok.text === 'if') {
+      const statement = this.parseIf();
+      // An `if` without a value on both sides cannot be an operand, so a following `-x` starts a new statement.
+      const hasValue = statement.else !== null && (statement.then.tail !== null || statement.else.tail !== null);
+      expr = hasValue ? this.parseInfix(statement, 0) : statement;
+    } else {
+      expr = this.parseExpr();
+    }
+    const next = this.peek();
+    if (next.kind === 'punct' && ASSIGN_OPS.has(next.text)) {
+      if (expr.kind !== 'Ident' && expr.kind !== 'Index') {
+        throw this.fail('only a variable or an array element can be assigned to', expr.span);
+      }
       this.advance();
       const value = this.parseExpr();
       const end = this.expectSemicolon();
-      return stmt({
-        kind: 'Assign',
-        target: { kind: 'Ident', name: tok.text, span: tok.span },
-        op: next.text as AssignOp,
-        value,
-        span: spanFrom(tok.span, end),
-      });
+      return stmt({ kind: 'Assign', target: expr, op: next.text as AssignOp, value, span: spanFrom(tok.span, end) });
     }
-
-    const expr = this.parseExpr();
     if (this.check('punct', '}')) return { kind: 'tail', expr };
     if (expr.kind === 'If') {
       // `if` used as a statement does not need a trailing `;`, but may have one.
@@ -235,31 +270,88 @@ class Parser {
   // ---------------------------------------------------------------- expressions (Pratt)
 
   parseExpr(minPrecedence = 0): Expr {
-    let left = this.parseUnary();
+    return this.parseInfix(this.parseUnary(), minPrecedence);
+  }
+
+  private parseInfix(first: Expr, minPrecedence: number): Expr {
+    let left = first;
+    const depth = this.depth;
     for (;;) {
       const tok = this.peek();
       const prec = tok.kind === 'punct' ? PRECEDENCE[tok.text as BinaryOp] : undefined;
       if (prec === undefined || prec <= minPrecedence) break;
+      // A chain like `a + b + c` is as tall a tree as nested parentheses.
+      this.enter();
       this.advance();
       const right = this.parseExpr(prec);
       left = { kind: 'Binary', op: tok.text as BinaryOp, left, right, opSpan: tok.span, span: spanFrom(left.span, right.span) };
     }
+    this.depth = depth;
     return left;
   }
 
   private parseUnary(): Expr {
+    this.enter();
+    const expr = this.parsePrefix();
+    this.depth--;
+    return expr;
+  }
+
+  private enter(): void {
+    if (++this.depth <= MAX_NESTING) return;
+    this.fail('program is nested too deeply', this.peek().span);
+    throw new NestingError();
+  }
+
+  private parsePrefix(): Expr {
     const tok = this.peek();
     if (tok.kind === 'punct' && (tok.text === '-' || tok.text === '!')) {
       this.advance();
+      // `2147483648` only fits once negated, so it is taken here, before `parsePrefix` rejects it.
+      const next = this.peek();
+      if (tok.text === '-' && next.kind === 'int' && next.value! < 0) {
+        this.advance();
+        return { kind: 'Int', value: next.value!, span: spanFrom(tok.span, next.span) };
+      }
       const operand = this.parseUnary();
-      // Fold `-literal` so `-2147483648` stays representable.
+      // Fold `-literal`.
       if (tok.text === '-' && (operand.kind === 'Int' || operand.kind === 'Float')) {
         const value = operand.kind === 'Int' ? -operand.value | 0 : -operand.value;
         return { ...operand, value, span: spanFrom(tok.span, operand.span) };
       }
       return { kind: 'Unary', op: tok.text, operand, span: spanFrom(tok.span, operand.span) };
     }
-    return this.parsePrimary();
+    return this.parsePostfix(this.parsePrimary());
+  }
+
+  private parsePostfix(primary: Expr): Expr {
+    let expr = primary;
+    const depth = this.depth;
+    while (this.check('punct', '[')) {
+      this.enter();
+      this.advance();
+      const index = this.parseExpr();
+      const close = this.expect('punct', ']');
+      expr = { kind: 'Index', array: expr, index, span: spanFrom(expr.span, close.span) };
+    }
+    this.depth = depth;
+    return expr;
+  }
+
+  private parseArray(): Expr {
+    const open = this.expect('punct', '[');
+    const elements: Expr[] = [];
+    if (!this.check('punct', ']')) {
+      elements.push(this.parseExpr());
+      if (this.match('punct', ';')) {
+        const length = this.parseExpr();
+        const close = this.expect('punct', ']');
+        return { kind: 'Repeat', value: elements[0]!, length, span: spanFrom(open.span, close.span) };
+      }
+      while (this.match('punct', ',') && !this.check('punct', ']')) elements.push(this.parseExpr());
+    }
+    const close = this.expect('punct', ']');
+    return { kind: 'Array', elements, span: spanFrom(open.span, close.span) };
   }
 
   private parsePrimary(): Expr {
@@ -268,6 +360,10 @@ class Parser {
       case 'int':
       case 'char':
         this.advance();
+        // Only `2147483648` wraps to a negative value here; the lexer rejects anything larger.
+        if (tok.value! < 0) {
+          this.diagnostics.push({ phase: 'parser', message: `integer literal \`${tok.text}\` does not fit in 32 bits`, span: tok.span, hint: 'int is a signed 32-bit integer' });
+        }
         return { kind: 'Int', value: tok.value!, span: tok.span };
       case 'float':
         this.advance();
@@ -295,6 +391,7 @@ class Parser {
         }
         break;
       case 'punct':
+        if (tok.text === '[') return this.parseArray();
         if (tok.text === '(') {
           this.advance();
           const inner = this.parseExpr();
@@ -328,7 +425,9 @@ class Parser {
     let elseBlock: Block | null = null;
     if (this.match('keyword', 'else')) {
       if (this.check('keyword', 'if')) {
+        this.enter();
         const nested = this.parseIf();
+        this.depth--;
         elseBlock = { kind: 'Block', stmts: [], tail: nested, span: nested.span };
       } else {
         elseBlock = this.parseBlock();

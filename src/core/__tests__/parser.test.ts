@@ -28,6 +28,12 @@ function show(e: Expr): string {
       return `${e.to}(${show(e.arg)})`;
     case 'If':
       return 'if';
+    case 'Array':
+      return `[${e.elements.map(show).join(', ')}]`;
+    case 'Repeat':
+      return `[${show(e.value)}; ${show(e.length)}]`;
+    case 'Index':
+      return `${show(e.array)}[${show(e.index)}]`;
   }
 }
 
@@ -37,6 +43,10 @@ const expr = (src: string) => {
 };
 
 describe('parser', () => {
+  it('binds indexing tighter than prefix and infix operators', () => {
+    expect(expr('-a[1] + [b, 2][c[0]] * [0; 3][1]')).toBe('((-a[1]) + ([b, 2][c[0]] * [0; 3][1]))');
+  });
+
   it('parses a function signature', () => {
     const fn = parseOk('fn add(a: int, b: float) -> bool { true }').functions[0]!;
     expect(fn.name).toBe('add');

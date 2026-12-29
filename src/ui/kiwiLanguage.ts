@@ -5,7 +5,7 @@ import { tags as t } from '@lezer/highlight';
 const KEYWORDS = new Set(['fn', 'let', 'var', 'if', 'else', 'while', 'for', 'in', 'return', 'break', 'continue']);
 const TYPES = new Set(['int', 'float', 'bool']);
 const ATOMS = new Set(['true', 'false']);
-const BUILTINS = new Set(['print', 'putc', 'sqrt']);
+const BUILTINS = new Set(['print', 'putc', 'sqrt', 'len']);
 
 interface State {
   inComment: boolean;

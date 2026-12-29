@@ -1,4 +1,5 @@
 import { describeTrap, runModule } from '../core/runtime.ts';
+import { createBatcher } from './output.ts';
 
 export type WorkerRequest = { bytes: Uint8Array };
 export type WorkerMessage =
@@ -6,27 +7,18 @@ export type WorkerMessage =
   | { type: 'done'; durationMs: number }
   | { type: 'error'; message: string };
 
-const FLUSH_AT = 4096;
+/** Characters of output the page keeps; a print loop must not grow without bound. */
+const MAX_OUTPUT = 200_000;
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
-  let buffer = '';
   const post = (message: WorkerMessage) => self.postMessage(message);
-  const flush = () => {
-    if (buffer) post({ type: 'output', text: buffer });
-    buffer = '';
-  };
+  const batcher = createBatcher((text) => post({ type: 'output', text }));
   try {
-    // `main` runs synchronously, so output is batched instead of posted per character.
-    const { durationMs } = await runModule(event.data.bytes, {
-      onOutput: (chunk) => {
-        buffer += chunk;
-        if (buffer.length >= FLUSH_AT) flush();
-      },
-    });
-    flush();
+    const { durationMs } = await runModule(event.data.bytes, { onOutput: batcher.write, maxOutput: MAX_OUTPUT });
+    batcher.flush();
     post({ type: 'done', durationMs });
   } catch (e) {
-    flush();
+    batcher.flush();
     post({ type: 'error', message: e instanceof Error ? e.message : describeTrap(e) });
   }
 };

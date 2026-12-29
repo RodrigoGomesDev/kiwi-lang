@@ -7,15 +7,31 @@ import { runInWorker, type RunHandle, type RunOutcome } from './runner.ts';
 const TABS = ['Output', 'Tokens', 'AST', 'WAT', 'Binary'] as const;
 type Tab = (typeof TABS)[number];
 
-const MAX_OUTPUT = 200_000;
 const STORAGE_KEY = 'kiwi-lang:source';
 
 type RunState = { status: 'idle' } | { status: 'running' } | RunOutcome;
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
+/** Storage throws when the browser blocks it; the playground then just forgets the program. */
+function readSaved(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSaved(source: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, source);
+  } catch {
+    // Blocked or full.
+  }
+}
+
 function initialSource(): { exampleId: string; source: string } {
-  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+  const saved = readSaved();
   if (saved) {
     const match = EXAMPLES.find((e) => e.source === saved);
     return { exampleId: match?.id ?? '', source: saved };
@@ -32,6 +48,7 @@ export function App() {
   const [run, setRun] = useState<RunState>({ status: 'idle' });
   const editor = useRef<EditorHandle>(null);
   const active = useRef<RunHandle | null>(null);
+  const inspector = useRef<HTMLElement>(null);
 
   const deferredSource = useDeferredValue(source);
   const result = useMemo(() => compile(deferredSource), [deferredSource]);
@@ -39,13 +56,15 @@ export function App() {
   const sections = useMemo(() => (result.wasm ? listSections(result.wasm) : []), [result]);
 
   useEffect(() => {
-    const id = setTimeout(() => localStorage.setItem(STORAGE_KEY, source), 300);
+    const id = setTimeout(() => writeSaved(source), 300);
     return () => clearTimeout(id);
   }, [source]);
 
   const execute = useCallback(() => {
     active.current?.cancel();
     setTab('Output');
+    // Stacked layout: the console is below the editor, out of sight.
+    inspector.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     const compiled = compile(source);
     if (!compiled.wasm) {
       setOutput('');
@@ -54,13 +73,7 @@ export function App() {
     }
     setOutput('');
     setRun({ status: 'running' });
-    let total = 0;
-    const handle = runInWorker(compiled.wasm, (text) => {
-      if (total >= MAX_OUTPUT) return;
-      const slice = text.slice(0, MAX_OUTPUT - total);
-      total += slice.length;
-      setOutput((prev) => prev + slice + (total >= MAX_OUTPUT ? '\n… output truncated' : ''));
-    });
+    const handle = runInWorker(compiled.wasm, (text) => setOutput((prev) => prev + text));
     active.current = handle;
     void handle.result.then((outcome) => {
       if (active.current !== handle) return;
@@ -71,7 +84,8 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      // The editor handles the shortcut itself and marks the event.
+      if (!e.defaultPrevented && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         execute();
       }
@@ -85,6 +99,9 @@ export function App() {
   const loadExample = (id: string) => {
     const example = EXAMPLES.find((e) => e.id === id);
     if (!example) return;
+    // Output still arriving from the previous program must not land under this one.
+    active.current?.cancel();
+    active.current = null;
     setExampleId(id);
     editor.current?.setValue(example.source);
     setOutput('');
@@ -174,7 +191,7 @@ export function App() {
           </div>
         </section>
 
-        <section className="flex min-h-[50vh] flex-col overflow-hidden rounded-xl border border-line bg-surface lg:min-h-0">
+        <section ref={inspector} className="flex min-h-[50vh] flex-col overflow-hidden rounded-xl border border-line bg-surface lg:min-h-0">
           <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-line px-2 py-2">
             {TABS.map((name) => (
               <button

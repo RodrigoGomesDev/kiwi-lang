@@ -6,6 +6,8 @@ export const SectionId = {
   Type: 1,
   Import: 2,
   Function: 3,
+  Memory: 5,
+  Global: 6,
   Export: 7,
   Code: 10,
 } as const;
@@ -50,6 +52,14 @@ export const Op = {
   local_get: 0x20,
   local_set: 0x21,
   local_tee: 0x22,
+  global_get: 0x23,
+  global_set: 0x24,
+  i32_load: 0x28,
+  f64_load: 0x2b,
+  i32_store: 0x36,
+  f64_store: 0x39,
+  memory_size: 0x3f,
+  memory_grow: 0x40,
   i32_const: 0x41,
   f64_const: 0x44,
   i32_eqz: 0x45,
@@ -58,7 +68,9 @@ export const Op = {
   i32_lt_s: 0x48,
   i32_gt_s: 0x4a,
   i32_le_s: 0x4c,
+  i32_gt_u: 0x4b,
   i32_ge_s: 0x4e,
+  i32_ge_u: 0x4f,
   f64_eq: 0x61,
   f64_ne: 0x62,
   f64_lt: 0x63,
@@ -70,6 +82,9 @@ export const Op = {
   i32_mul: 0x6c,
   i32_div_s: 0x6d,
   i32_rem_s: 0x6f,
+  i32_and: 0x71,
+  i32_shl: 0x74,
+  i32_shr_u: 0x76,
   f64_neg: 0x9a,
   f64_sqrt: 0x9f,
   f64_add: 0xa0,
@@ -83,7 +98,7 @@ export const Op = {
 /** Sub-opcode under the 0xFC prefix: saturating conversion never traps on NaN or overflow. */
 export const FC_I32_TRUNC_SAT_F64_S = 0x02;
 
-export type Immediate = 'none' | 'blocktype' | 'label' | 'func' | 'local' | 'i32' | 'f64';
+export type Immediate = 'none' | 'blocktype' | 'label' | 'func' | 'local' | 'global' | 'memarg' | 'memory' | 'i32' | 'f64';
 
 /** Text names and immediate kinds, shared with the disassembler. */
 export const OPCODE_INFO: Record<number, { name: string; immediate: Immediate }> = {
@@ -102,6 +117,14 @@ export const OPCODE_INFO: Record<number, { name: string; immediate: Immediate }>
   0x20: { name: 'local.get', immediate: 'local' },
   0x21: { name: 'local.set', immediate: 'local' },
   0x22: { name: 'local.tee', immediate: 'local' },
+  0x23: { name: 'global.get', immediate: 'global' },
+  0x24: { name: 'global.set', immediate: 'global' },
+  0x28: { name: 'i32.load', immediate: 'memarg' },
+  0x2b: { name: 'f64.load', immediate: 'memarg' },
+  0x36: { name: 'i32.store', immediate: 'memarg' },
+  0x39: { name: 'f64.store', immediate: 'memarg' },
+  0x3f: { name: 'memory.size', immediate: 'memory' },
+  0x40: { name: 'memory.grow', immediate: 'memory' },
   0x41: { name: 'i32.const', immediate: 'i32' },
   0x44: { name: 'f64.const', immediate: 'f64' },
   0x45: { name: 'i32.eqz', immediate: 'none' },
@@ -109,8 +132,10 @@ export const OPCODE_INFO: Record<number, { name: string; immediate: Immediate }>
   0x47: { name: 'i32.ne', immediate: 'none' },
   0x48: { name: 'i32.lt_s', immediate: 'none' },
   0x4a: { name: 'i32.gt_s', immediate: 'none' },
+  0x4b: { name: 'i32.gt_u', immediate: 'none' },
   0x4c: { name: 'i32.le_s', immediate: 'none' },
   0x4e: { name: 'i32.ge_s', immediate: 'none' },
+  0x4f: { name: 'i32.ge_u', immediate: 'none' },
   0x61: { name: 'f64.eq', immediate: 'none' },
   0x62: { name: 'f64.ne', immediate: 'none' },
   0x63: { name: 'f64.lt', immediate: 'none' },
@@ -122,6 +147,9 @@ export const OPCODE_INFO: Record<number, { name: string; immediate: Immediate }>
   0x6c: { name: 'i32.mul', immediate: 'none' },
   0x6d: { name: 'i32.div_s', immediate: 'none' },
   0x6f: { name: 'i32.rem_s', immediate: 'none' },
+  0x71: { name: 'i32.and', immediate: 'none' },
+  0x74: { name: 'i32.shl', immediate: 'none' },
+  0x76: { name: 'i32.shr_u', immediate: 'none' },
   0x9a: { name: 'f64.neg', immediate: 'none' },
   0x9f: { name: 'f64.sqrt', immediate: 'none' },
   0xa0: { name: 'f64.add', immediate: 'none' },

@@ -26,6 +26,9 @@ export interface CompileResult {
   timings: CompileTimings;
 }
 
+/** Enough to work with; a pasted binary file should not render thousands of problems. */
+const MAX_DIAGNOSTICS = 100;
+
 /**
  * Compiles Kiwi source to a WebAssembly module.
  *
@@ -57,6 +60,7 @@ export function compile(source: string): CompileResult {
   }
 
   diagnostics.sort((a, b) => a.span.start - b.span.start);
+  diagnostics.splice(MAX_DIAGNOSTICS);
   return {
     ok: diagnostics.length === 0,
     diagnostics,

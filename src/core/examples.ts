@@ -119,6 +119,75 @@ fn main() {
 `,
   },
   {
+    id: 'sieve',
+    title: 'Prime sieve',
+    source: `// Sieve of Eratosthenes over a bool array.
+
+fn sieve(limit: int) -> [bool] {
+  let composite = [false; limit];
+  for n in 2..limit {
+    // The second test also keeps \`n * n\` from overflowing.
+    if composite[n] || n > limit / n { continue; }
+    var m = n * n;
+    while m < limit {
+      composite[m] = true;
+      m += n;
+    }
+  }
+  composite
+}
+
+fn main() {
+  let composite = sieve(100000);
+  var count = 0;
+  for n in 2..len(composite) {
+    if !composite[n] { count += 1; }
+  }
+  print(count);
+}
+`,
+  },
+  {
+    id: 'sorting',
+    title: 'Sorting',
+    source: `// Arrays are passed by reference, so quicksort works in place.
+
+fn swap(a: [int], i: int, j: int) {
+  let held = a[i];
+  a[i] = a[j];
+  a[j] = held;
+}
+
+fn quicksort(a: [int], low: int, high: int) {
+  if low >= high { return; }
+  let pivot = a[high];
+  var split = low;
+  for i in low..high {
+    if a[i] < pivot {
+      swap(a, i, split);
+      split += 1;
+    }
+  }
+  swap(a, split, high);
+  quicksort(a, low, split - 1);
+  quicksort(a, split + 1, high);
+}
+
+fn main() {
+  let a = [0; 16];
+  var seed = 7;
+  for i in 0..len(a) {
+    seed = (seed * 75 + 74) % 65537;
+    a[i] = seed % 1000;
+  }
+  quicksort(a, 0, len(a) - 1);
+  for i in 0..len(a) {
+    print(a[i]);
+  }
+}
+`,
+  },
+  {
     id: 'mandelbrot',
     title: 'Mandelbrot',
     source: `// ASCII Mandelbrot set, drawn with putc.
